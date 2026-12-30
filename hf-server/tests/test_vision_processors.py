@@ -21,7 +21,9 @@ def native_processor(request):
     from huggingface_hub.constants import HF_HUB_CACHE
     cache = Path(os.environ.get('HF_VISION_TEST_CACHE', HF_HUB_CACHE))
     snapshots = cache / ('models--' + request.param) / 'snapshots'
-    paths = sorted(snapshots.glob('*'))
+    # A cache can hold only the tokenizer files, which cannot build a processor.
+    paths = [path for path in sorted(snapshots.glob('*')) if (path / 'config.json').exists()
+             and any((path / name).exists() for name in ('preprocessor_config.json', 'processor_config.json'))]
     if not paths:
         pytest.skip('Native processor snapshot is not cached')
     return AutoProcessor.from_pretrained(paths[0], local_files_only=True)
