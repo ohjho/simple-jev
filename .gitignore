@@ -1,18 +1,10 @@
 .*
-website/.dev.vars
-website/.dev.vars.*
-!website/.dev.vars.example
-website/wrangler.jsonc
-website/.wrangler/
 
 # Ignore agentic AI jounrals
 JOURNAL.md
 
 # Include git
 !.git*
-# Driving demo build dependencies
-demos/jevpilot/node_modules/
-
 # Track deployment workflows despite the general hidden-file exclusion.
 !.github/
 !.github/**
