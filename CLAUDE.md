@@ -39,6 +39,12 @@ python -m unittest discover -s eval -p 'test_*.py'
 
 Some vision tests use processors from the local Hugging Face cache and skip when a checkpoint's processor files are absent. Set `HF_VISION_TEST_CACHE` to use a different cache folder.
 
+## Deployment
+
+Pushing to `hfs` runs `.github/workflows/deploy-space.yml` when the Space's files change. It calls `scripts/deploy_space.py`, which mounts the model repos on `GF-John/simple-jev` and uploads one folder (`SOURCE`), deleting anything else on the Space. Don't push this repo to the Space with git: its history contains raw binaries. If `SOURCE` moves, update the workflow's `paths` too.
+
+The Space currently runs a temporary probe, `experiments/zerogpu_probe/`, that measures ZeroGPU limits and load times.
+
 ## Architecture
 
 The server never generates text. It reads next-token logits for each question's allowed answer labels and builds the JSON response from those scores. A request has `state` or `messages` (exactly one) plus `questions`, each of type `choice`, `score`, or `noul` (truth/support). Each question is one scoring "branch".
