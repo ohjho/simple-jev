@@ -145,7 +145,7 @@ with gr.Blocks(title="Simple Jev") as demo:
     gr.Markdown(
         "# Simple Jev\n"
         "Ask structured questions about text or images. The model picks from the answers you allow instead of "
-        "writing free text. Also available as an API and as an MCP tool named `decide`.\n\n"
+        "writing free text. Also available as an API (`/decide`) and as an MCP tool (`simple_jev_decide`).\n\n"
         "The first call to a model takes a few extra seconds while it moves to the GPU."
     )
     with gr.Row():

@@ -65,7 +65,8 @@ print(result["summary"])
 
 ## Use it over MCP
 
-Connect an MCP client to `https://gf-john-simple-jev.hf.space/gradio_api/mcp/`.
+Connect an MCP client to `https://gf-john-simple-jev.hf.space/gradio_api/mcp/`. The tool is listed as
+`simple_jev_decide`.
 
 ## Limits
 

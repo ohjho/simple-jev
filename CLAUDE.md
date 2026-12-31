@@ -41,7 +41,7 @@ Some vision tests use processors from the local Hugging Face cache and skip when
 
 ## Space
 
-`space/` is the Gradio app for `GF-John/simple-jev`: one tool, `decide`, served as a web page, API and MCP tool.
+`space/` is the Gradio app for `GF-John/simple-jev`: one tool, `decide`, served as a web page, API and MCP tool. On the Space, Gradio adds the Space name to the MCP tool, so clients see `simple_jev_decide`.
 
 - `space/app.py`: the UI, input checks and the `decide` function. Its docstring is the MCP tool description. Component default values become MCP defaults, so never put example text there; `demo.load` fills in the example instead.
 - `space/inference.py`: `load_services()` loads every model into main-process memory at startup. ZeroGPU workers are forked from that process, so they inherit all the models, and `GpuSlot` moves the requested one to the GPU. Load models only at startup: a worker forked earlier would not see a later one.
@@ -51,6 +51,8 @@ Some vision tests use processors from the local Hugging Face cache and skip when
 Measured on ZeroGPU on 2026-12-31: 104 GB memory limit, 16 CPUs, weights move to the GPU at 3.2-3.9 GB/s, downloads run at about 1.1 GB/s, and mounted model repos read at about 0.4 GB/s. The three models use about 52 GB of memory. Loading from a mount inside the GPU call took 22-44 seconds, so don't.
 
 Tests (tiny models, no downloads): `python -m pytest -c hf-server/pyproject.toml space/tests -q`. They also need `spaces`, `loguru` and `gradio[mcp]`.
+
+For live checks with real photos, use the images in the sibling checkout `../pydecide/assets`. Both are sheets of running-shoe crops: `109875254.jpg` shows one shoe model throughout, and `109875023.jpg` includes an odd red shoe. They are not tracked in git there, so don't copy them into this repo.
 
 ### Deployment
 
@@ -84,7 +86,7 @@ Model work runs in a worker thread (`asyncio.to_thread`) under a thread lock, wi
 
 ### Prompt policies
 
-`hf_prompt_policies.py` layers alternative prompt formats on top of `v1`, chosen at startup. With no `--classifier-prompt-policy`, the server matches the model's config dimensions (not its name) against `KNOWN_PROFILES` and falls back to `baseline` with a warning. The auto-selection table in the root `README.md` is out of date; trust `KNOWN_PROFILES` and `hf-server/README.md`.
+`hf_prompt_policies.py` layers alternative prompt formats on top of `v1`, chosen at startup. With no `--classifier-prompt-policy`, the server matches the model's config dimensions (not its name) against `KNOWN_PROFILES` and falls back to `baseline` with a warning. `hf-server/README.md` lists the selections.
 
 Policies other than `baseline` score `noul` as a temporary yes/no Choice, except `strict_mix_repeat2`. The legacy policies (`examples_binary`, `repeat_state`, `strict_mix_repeat2`) accept `state` only, not `messages`.
 
