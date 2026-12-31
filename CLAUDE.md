@@ -39,11 +39,22 @@ python -m unittest discover -s eval -p 'test_*.py'
 
 Some vision tests use processors from the local Hugging Face cache and skip when a checkpoint's processor files are absent. Set `HF_VISION_TEST_CACHE` to use a different cache folder.
 
-## Deployment
+## Space
 
-Pushing to `hfs` runs `.github/workflows/deploy-space.yml` when the Space's files change. It calls `scripts/deploy_space.py`, which mounts the model repos on `GF-John/simple-jev` and uploads one folder (`SOURCE`), deleting anything else on the Space. Don't push this repo to the Space with git: its history contains raw binaries. If `SOURCE` moves, update the workflow's `paths` too.
+`space/` is the Gradio app for `GF-John/simple-jev`: one tool, `decide`, served as a web page, API and MCP tool.
 
-The Space currently runs a temporary probe, `experiments/zerogpu_probe/`, that measures ZeroGPU limits and load times.
+- `space/app.py`: the UI, input checks and the `decide` function. Its docstring is the MCP tool description. Component default values become MCP defaults, so never put example text there; `demo.load` fills in the example instead.
+- `space/inference.py`: `load_services()` loads every model into main-process memory at startup. ZeroGPU workers are forked from that process, so they inherit all the models, and `GpuSlot` moves the requested one to the GPU. Load models only at startup: a worker forked earlier would not see a later one.
+- `ZeroGpuBackend` and `ZeroGpuClefBackend` replace the model backend inside `DecisionService`. Only `run_on_gpu` uses GPU quota. It returns bad-input errors instead of raising, because an exception makes ZeroGPU discard the worker and its loaded model.
+- `space/gradio_mcp_listfiles_patch.py` works around Gradio's broken MCP schema for multiple files.
+
+Measured on ZeroGPU on 2026-12-31: 104 GB memory limit, 16 CPUs, weights move to the GPU at 3.2-3.9 GB/s, downloads run at about 1.1 GB/s, and mounted model repos read at about 0.4 GB/s. The three models use about 52 GB of memory. Loading from a mount inside the GPU call took 22-44 seconds, so don't.
+
+Tests (tiny models, no downloads): `python -m pytest -c hf-server/pyproject.toml space/tests -q`. They also need `spaces`, `loguru` and `gradio[mcp]`.
+
+### Deployment
+
+Pushing to `hfs` runs `.github/workflows/deploy-space.yml` when the Space's files change. `scripts/deploy_space.py` collects `space/`, the `hf-server` modules, `common/` and `LICENSE` into one folder and uploads it, deleting anything else on the Space. `--stage DIR` collects the files without uploading. Don't push this repo to the Space with git: its history contains raw binaries. If the Space starts using another folder, add it to both the script and the workflow's `paths`.
 
 ## Architecture
 
@@ -59,7 +70,7 @@ Request flow for the default `transformers` backend, mostly in `hf-server/hf_ser
 
 `load_service(...)` loads a model and returns a `DecisionService` without starting HTTP; `create_app(service)` builds the FastAPI app, and `attach_routes(app, get_service)` adds the classifier routes to an existing app. These are the entry points for embedding the classifier in another app, such as the Space.
 
-Model work runs in a worker thread (`asyncio.to_thread`) under a thread lock, with cooperative cancellation through a `threading.Event`. Account for this when wrapping inference for ZeroGPU.
+Model work runs in a worker thread (`asyncio.to_thread`) under a thread lock, with cooperative cancellation through a `threading.Event`. The Space bypasses this and calls `HFBackend._score` directly inside its GPU worker.
 
 ### Backends
 

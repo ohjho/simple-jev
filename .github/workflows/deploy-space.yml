@@ -4,7 +4,11 @@ on:
   push:
     branches: [hfs]
     paths:
-      - "experiments/zerogpu_probe/space/**"
+      - "space/**"
+      - "hf-server/*.py"
+      - "hf-server/clef_native/**"
+      - "common/**"
+      - "LICENSE"
       - "scripts/deploy_space.py"
       - ".github/workflows/deploy-space.yml"
   workflow_dispatch:
@@ -25,7 +29,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install huggingface_hub==2.8.0
-      - name: Mount models and upload the Space files
+      - name: Upload the Space files
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_USERNAME: ${{ secrets.HF_USERNAME }}

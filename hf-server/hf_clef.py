@@ -1,4 +1,8 @@
-"""Native CLEF adapter: one backbone/head pass for the complete question schema."""
+"""Native CLEF adapter: one backbone/head pass for the complete question schema.
+
+Modified from featherless-ai/simple-jev: encoding, scoring and response building are
+separate methods, so the Space can run only score() on the GPU.
+"""
 import asyncio
 import threading
 from pathlib import Path
@@ -26,60 +30,81 @@ class ClefBackend:
             stop.set()
             raise
 
-    def _classify(self, request, stop):
-        import torch
-        from clef_native import encode_record, collate_records, systemone_answer
+    def encode(self, request):
+        """Validate a request and tokenize it. Uses the processor, never the model."""
+        from clef_native import encode_record
         from hf_vision import image_messages, image_resize_bounds
+        if request.tools or request.mm_processor_kwargs:
+            raise ValueError('CLEF does not support tools or mm_processor_kwargs')
+        if request.options.raw_logits:
+            raise ValueError('CLEF raw_logits diagnostics are not supported')
+        bounds = image_resize_bounds(request.media_io_kwargs, **self.resize)
+        record = {'model': request.model, 'state': request.state, 'questions': self._questions(request)}
+        if request.messages is not None:
+            if any(m.role not in {'system', 'user', 'assistant'} or m.model_extra for m in request.messages):
+                raise ValueError('CLEF accepts system/user/assistant text and image messages only')
+            turns, images = image_messages([m.model_dump(exclude_none=True) for m in request.messages],
+                                            max_image_width=bounds[0], max_image_height=bounds[1])
+            # CLEF's native context is a state, not an autoregressive conversation.
+            # Preserve role/order as evidence and reference images in encounter order.
+            image_index = 0
+            for turn in turns:
+                if isinstance(turn['content'], list):
+                    for block in turn['content']:
+                        if block['type'] == 'image':
+                            image_index += 1
+                            block['image_index'] = image_index
+            record['state'] = turns
+            if images:
+                record['images'] = images
+        # Upstream encode_record truncates state. Encode without that cap,
+        # then enforce the complete sequence limit before any model forward.
+        encoded = encode_record(self.processor.tokenizer, record,
+                                max_length=2**63 - 1, processor=self.processor)
+        if len(encoded.input_ids) > self.max_tokens:
+            raise ValueError(f'CLEF request exceeds {self.max_tokens} input tokens; context was not truncated')
+        return encoded
+
+    def score(self, encoded):
+        """Run the model once. Returns one CPU tensor of option logits per question."""
+        import torch
+        from clef_native import collate_records
+        device = next(self.model.parameters()).device
+        with torch.inference_mode():
+            logits = self.model(collate_records([encoded], self.processor.tokenizer.pad_token_id, device))[0]
+        return [values.float().cpu() for values in logits]
+
+    def respond(self, request, encoded, logits):
+        """Convert logits from score() into the public response."""
+        import torch
+        from clef_native import systemone_answer
+        if len(logits) != len(encoded.questions):
+            raise ValueError('CLEF returned incomplete question logits')
+        questions = self._questions(request)
+        answers = {}
+        for question, values in zip(encoded.questions, logits):
+            if values.ndim != 1 or len(values) != len(question.option_ids) or not torch.isfinite(values).all():
+                raise ValueError('CLEF returned invalid option logits')
+            probabilities = dict(zip(question.option_ids, values.softmax(-1).tolist()))
+            answers[question.question_id] = systemone_answer(questions[question.question_id], probabilities)
+        return {'model': request.model, 'answers': answers,
+                'usage': {'input_tokens': len(encoded.input_ids), 'output_tokens': 0}}
+
+    @staticmethod
+    def _questions(request):
+        return {key: q.model_dump() for key, q in request.questions.items()}
+
+    def _classify(self, request, stop):
         with self._lock:
             if stop.is_set():
                 raise asyncio.CancelledError()
-            if request.tools or request.mm_processor_kwargs:
-                raise ValueError('CLEF does not support tools or mm_processor_kwargs')
-            if request.options.raw_logits:
-                raise ValueError('CLEF raw_logits diagnostics are not supported')
-            bounds = image_resize_bounds(request.media_io_kwargs, **self.resize)
-            record = {'model': request.model, 'state': request.state,
-                      'questions': {key: q.model_dump() for key, q in request.questions.items()}}
-            if request.messages is not None:
-                if any(m.role not in {'system', 'user', 'assistant'} or m.model_extra for m in request.messages):
-                    raise ValueError('CLEF accepts system/user/assistant text and image messages only')
-                turns, images = image_messages([m.model_dump(exclude_none=True) for m in request.messages],
-                                                max_image_width=bounds[0], max_image_height=bounds[1])
-                # CLEF's native context is a state, not an autoregressive conversation.
-                # Preserve role/order as evidence and reference images in encounter order.
-                image_index = 0
-                for turn in turns:
-                    if isinstance(turn['content'], list):
-                        for block in turn['content']:
-                            if block['type'] == 'image':
-                                image_index += 1
-                                block['image_index'] = image_index
-                record['state'] = turns
-                if images:
-                    record['images'] = images
-            # Upstream encode_record truncates state. Encode without that cap,
-            # then enforce the complete sequence limit before any model forward.
-            encoded = encode_record(self.processor.tokenizer, record,
-                                    max_length=2**63 - 1, processor=self.processor)
-            if len(encoded.input_ids) > self.max_tokens:
-                raise ValueError(f'CLEF request exceeds {self.max_tokens} input tokens; context was not truncated')
+            encoded = self.encode(request)
             if stop.is_set():
                 raise asyncio.CancelledError()
-            device = next(self.model.parameters()).device
-            with torch.inference_mode():
-                logits = self.model(collate_records([encoded], self.processor.tokenizer.pad_token_id, device))[0]
+            logits = self.score(encoded)
             if stop.is_set():
                 raise asyncio.CancelledError()
-            if len(logits) != len(encoded.questions):
-                raise ValueError('CLEF returned incomplete question logits')
-            answers = {}
-            for question, values in zip(encoded.questions, logits):
-                if values.ndim != 1 or len(values) != len(question.option_ids) or not torch.isfinite(values).all():
-                    raise ValueError('CLEF returned invalid option logits')
-                probabilities = dict(zip(question.option_ids, values.float().softmax(-1).tolist()))
-                answers[question.question_id] = systemone_answer(record['questions'][question.question_id], probabilities)
-            return {'model': request.model, 'answers': answers,
-                    'usage': {'input_tokens': len(encoded.input_ids), 'output_tokens': 0}}
+            return self.respond(request, encoded, logits)
 
 
 def load_clef(model_name, *, revision, device, dtype, max_tokens, **resize):

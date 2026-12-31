@@ -1,50 +1,46 @@
-"""Deploy the Space: mount its model repos, then make its files match SOURCE.
+"""Deploy the Space: collect the app and the server code it uses, then upload them.
 
-Run by .github/workflows/deploy-space.yml. Only SOURCE is uploaded, never the whole
-repository or its git history.
+Run by .github/workflows/deploy-space.yml. The Space gets only the files listed here,
+never the whole repository or its git history.
 
 Usage: HF_TOKEN=... HF_USERNAME=... SPACE_NAME=... python scripts/deploy_space.py
+       python scripts/deploy_space.py --stage DIR    # only collect the files, no upload
 """
 import os
+import shutil
+import sys
+import tempfile
 from pathlib import Path
 
-from huggingface_hub import HfApi, Volume
+from huggingface_hub import HfApi
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "experiments/zerogpu_probe/space"
-# Mounted read-only at /models/<key>. Keep in step with MODELS in the app.
-MODELS = {
-    "qwen3.5-4b": ("Qwen/Qwen3.5-4B", "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"),
-    "gemma-4-12b": ("google/gemma-4-12B-it", "43c9d014b231474fa7212dbb48a762566c2b255d"),
-}
+SKIP = shutil.ignore_patterns("tests", "__pycache__", "*.pyc", ".*")
 
 
-def mount_key(volume):
-    return volume.type, volume.source, volume.revision, volume.mount_path
+def stage(target):
+    """Copy everything the Space needs into `target`, with server modules next to app.py."""
+    shutil.copytree(ROOT / "space", target, ignore=SKIP, dirs_exist_ok=True)
+    for module in (ROOT / "hf-server").glob("*.py"):
+        shutil.copy(module, target)
+    shutil.copytree(ROOT / "hf-server/clef_native", target / "clef_native", ignore=SKIP)
+    shutil.copytree(ROOT / "common", target / "common", ignore=SKIP)
+    shutil.copy(ROOT / "LICENSE", target)
 
 
 def main():
-    space = f"{os.environ['HF_USERNAME']}/{os.environ['SPACE_NAME']}"
-    api = HfApi(token=os.environ["HF_TOKEN"])
-
-    wanted = [Volume(type="model", source=repo, revision=revision, mount_path=f"/models/{key}", read_only=True)
-              for key, (repo, revision) in MODELS.items()]
-    current = api.get_space_runtime(space).volumes or []
-    # Setting volumes replaces them all, so skip it when nothing changed.
-    if set(map(mount_key, current)) == set(map(mount_key, wanted)):
-        print("Model mounts unchanged")
-    else:
-        api.set_space_volumes(space, volumes=wanted)
-        print("Model mounts set:", ", ".join(v.mount_path for v in wanted))
-
-    commit = api.upload_folder(
-        repo_id=space,
-        repo_type="space",
-        folder_path=SOURCE,
-        ignore_patterns=["**/__pycache__/**", "*.pyc"],
-        delete_patterns="*",  # remove Space files that are no longer in SOURCE
-        commit_message=f"Deploy {os.environ.get('GITHUB_SHA', 'local')[:7]}",
-    )
+    if sys.argv[1:2] == ["--stage"]:
+        stage(Path(sys.argv[2]))
+        return
+    with tempfile.TemporaryDirectory() as folder:
+        stage(Path(folder))
+        commit = HfApi(token=os.environ["HF_TOKEN"]).upload_folder(
+            repo_id=f"{os.environ['HF_USERNAME']}/{os.environ['SPACE_NAME']}",
+            repo_type="space",
+            folder_path=folder,
+            delete_patterns="*",  # remove Space files that are no longer staged
+            commit_message=f"Deploy {os.environ.get('GITHUB_SHA', 'local')[:7]}",
+        )
     print("Uploaded:", commit.commit_url)
 
 
